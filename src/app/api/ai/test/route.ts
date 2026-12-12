@@ -39,6 +39,15 @@ export async function POST(request: Request) {
         { status: 400 },
       );
     }
+    if (!settings.isEnabled) {
+      return NextResponse.json(
+        {
+          error:
+            'AI auto-reply is off. Turn it on and click "Save AI settings" before testing.',
+        },
+        { status: 400 },
+      );
+    }
     if (!settings.apiKey && settings.provider !== 'custom') {
       return NextResponse.json(
         { error: 'Add an API key before testing.' },

@@ -52,6 +52,29 @@ export async function maybeReplyWithAI(
   type InboundRow = { id: string; created_at: string };
   let inboundRow: InboundRow | null = null;
   let settings: Awaited<ReturnType<typeof loadAiSettings>> = null;
+
+  /**
+   * Record why the pipeline stopped before it could answer. Historically
+   * these early returns were silent, which made "AI not replying" almost
+   * impossible to debug from the activity panel. Every skip now writes a
+   * `skipped` row with the reason in `error`.
+   */
+  const logSkip = async (
+    reason: string,
+    resolved: Awaited<ReturnType<typeof loadAiSettings>> = null,
+  ): Promise<void> => {
+    await logAiReply({
+      userId: input.userId,
+      conversationId: input.conversationId,
+      contactId: input.contactId,
+      inboundMessageId: inboundRow?.id ?? null,
+      status: 'skipped',
+      provider: resolved?.provider ?? null,
+      model: resolved?.model ?? null,
+      error: reason,
+    });
+  };
+
   try {
     const [settingsResult, inboundResult] = await Promise.all([
       loadAiSettings(input.userId),
@@ -66,18 +89,27 @@ export async function maybeReplyWithAI(
     inboundRow = (inboundResult.data as InboundRow | null) ?? null;
   } catch (err) {
     console.error('[ai] startup lookup failed:', errorMessage(err));
+    await logSkip('lookup_error');
     return { handled: false, reason: 'lookup_error' };
   }
 
-  if (!settings || !settings.isEnabled) {
+  if (!settings) {
+    await logSkip('no_settings');
+    return { handled: false, reason: 'disabled' };
+  }
+  if (!settings.isEnabled) {
+    await logSkip('disabled', settings);
     return { handled: false, reason: 'disabled' };
   }
   if (!settings.apiKey && settings.provider !== 'custom') {
-    return { handled: false, reason: 'no_api_key' };
+    const reason = 'no_api_key';
+    await logSkip(reason, settings);
+    return { handled: false, reason };
   }
 
   const inboundText = (input.inboundText ?? '').trim();
   if (!inboundText) {
+    await logSkip('no_text', settings);
     return { handled: false, reason: 'no_text' };
   }
 
@@ -98,8 +130,12 @@ export async function maybeReplyWithAI(
         .select('id')
         .eq('id', input.conversationId)
         .maybeSingle();
-      if (!basic) return { handled: false, reason: 'conversation_not_found' };
+      if (!basic) {
+        await logSkip('conversation_not_found', settings);
+        return { handled: false, reason: 'conversation_not_found' };
+      }
     } else if (!conversation) {
+      await logSkip('conversation_not_found', settings);
       return { handled: false, reason: 'conversation_not_found' };
     } else {
       aiPaused = !!conversation.ai_paused;
@@ -107,10 +143,12 @@ export async function maybeReplyWithAI(
     }
   } catch (err) {
     console.error('[ai] conversation lookup failed:', errorMessage(err));
+    await logSkip('conversation_lookup_error', settings);
     return { handled: false, reason: 'conversation_lookup_error' };
   }
 
   if (aiPaused) {
+    await logSkip('paused', settings);
     return { handled: false, reason: 'paused' };
   }
 

@@ -7,6 +7,7 @@ import { verifyMetaWebhookSignature } from '@/lib/whatsapp/webhook-signature'
 import { runAutomationsForTrigger } from '@/lib/automations/engine'
 import { dispatchInboundToFlows } from '@/lib/flows/engine'
 import { maybeReplyWithAI } from '@/lib/ai/respond'
+import { logAiReply } from '@/lib/ai/logging'
 
 const supabase = createAdminClient()
 
@@ -452,6 +453,11 @@ async function processMessage(
   // consumed this message.
   let aiHandled = false
   if (!flowConsumed && inboundText.trim()) {
+    console.log('[ai] entered', {
+      user_id: userId,
+      conversation_id: conversation.id,
+      meta_message_id: message.id,
+    })
     try {
       const aiResult = await maybeReplyWithAI({
         userId,
@@ -462,9 +468,43 @@ async function processMessage(
         metaMessageId: message.id,
       })
       aiHandled = aiResult.handled
+      if (!aiHandled) {
+        console.log('[ai] not handled', {
+          reason: aiResult.reason,
+          conversation_id: conversation.id,
+          meta_message_id: message.id,
+        })
+      }
     } catch (err) {
       console.error('[ai] maybeReplyWithAI threw:', err)
+      // The pipeline is designed never to throw, but if it does we still
+      // want a visible row in the activity panel instead of a silent gap.
+      await logAiReply({
+        userId,
+        conversationId: conversation.id,
+        contactId: contactRecord.id,
+        inboundMessageId: createdMessage?.id ?? null,
+        status: 'failed',
+        error: `pipeline threw: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      })
     }
+  } else {
+    const skipReason = flowConsumed ? 'flow_consumed' : 'no_text'
+    console.log('[ai] skipped', {
+      reason: skipReason,
+      conversation_id: conversation.id,
+      meta_message_id: message.id,
+    })
+    await logAiReply({
+      userId,
+      conversationId: conversation.id,
+      contactId: contactRecord.id,
+      inboundMessageId: createdMessage?.id ?? null,
+      status: 'skipped',
+      error: skipReason,
+    })
   }
 
   const automationTriggers: (

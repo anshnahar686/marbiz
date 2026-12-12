@@ -46,12 +46,89 @@ import type { AiProvider, AiReplyLog, AiSettings } from '@/types';
 
 type SaveBody = Record<string, unknown>;
 
+type DiagnosisLevel = 'ok' | 'warn' | 'error';
+
+interface DiagnosisFinding {
+  level: DiagnosisLevel;
+  message: string;
+}
+
+interface Diagnosis {
+  settings: {
+    exists: boolean;
+    enabled: boolean;
+    provider: string | null;
+    model: string | null;
+    has_api_key: boolean;
+    base_url: string | null;
+  };
+  conversation: {
+    id: string;
+    ai_paused: boolean;
+    ai_last_reply_at: string | null;
+    ai_last_reply_to_message_id: string | null;
+    last_message_at: string | null;
+    ai_state_available: boolean;
+  } | null;
+  active_flows: Array<{ id: string; name: string; trigger_type: string }>;
+  active_flow_runs: Array<{
+    id: string;
+    flow_id: string;
+    current_node_key: string | null;
+    last_advanced_at: string | null;
+  }>;
+  recent_logs: Array<{
+    status: string;
+    error: string | null;
+    model: string | null;
+    created_at: string;
+  }>;
+  last_inbound_at: string | null;
+  provider: {
+    checked: boolean;
+    ok: boolean;
+    latency_ms: number | null;
+    error: string | null;
+  };
+  findings: DiagnosisFinding[];
+}
+
 function formatLogTime(value: string): string {
   try {
     return new Date(value).toLocaleString();
   } catch {
     return value;
   }
+}
+
+/**
+ * Skip/error codes are stored verbatim in `ai_reply_logs.error`. Translate
+ * the common ones into plain language so the activity panel explains the
+ * reason instead of showing a raw code.
+ */
+const REASON_LABELS: Record<string, string> = {
+  disabled: 'AI is disabled',
+  no_settings: 'No AI settings saved',
+  no_api_key: 'API key missing or cannot be decrypted',
+  no_text: 'Message had no text to answer',
+  paused: 'AI is paused for this conversation',
+  conversation_not_found: 'Conversation not found',
+  conversation_lookup_error: 'Could not read conversation state',
+  lookup_error: 'Startup lookup failed',
+  flow_consumed: 'An active Flow handled this message',
+  duplicate_inbound: 'Duplicate webhook delivery',
+  superseded_by_newer_message: 'A newer message arrived first',
+  handoff_keyword: 'Customer asked for a human (handoff)',
+  empty_response: 'Provider returned an empty reply',
+  provider_error: 'Provider call failed',
+  send_failed: 'WhatsApp send failed',
+};
+
+function reasonLabel(reason: string): string {
+  const mapped = REASON_LABELS[reason];
+  if (mapped) return mapped;
+  // Dynamic reasons (caps, thrown errors) keep their original text.
+  return reason;
 }
 
 function statusBadge(status: AiReplyLog['status']) {
@@ -103,6 +180,9 @@ export function AiAgentSettings() {
 
   const [testMessage, setTestMessage] = useState('');
   const [testReply, setTestReply] = useState<string | null>(null);
+
+  const [diagnosing, setDiagnosing] = useState(false);
+  const [diagnosis, setDiagnosis] = useState<Diagnosis | null>(null);
 
   const [logs, setLogs] = useState<AiReplyLog[]>([]);
 
@@ -258,6 +338,39 @@ export function AiAgentSettings() {
       toast.error(err instanceof Error ? err.message : 'AI test failed');
     } finally {
       setTesting(false);
+    }
+  };
+
+  const onDiagnose = async () => {
+    setDiagnosing(true);
+    setDiagnosis(null);
+    try {
+      const res = await fetch('/api/ai/diagnose', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ checkProvider: true }),
+      });
+      const json = (await res.json().catch(() => ({}))) as
+        | Diagnosis
+        | { error?: string };
+      if (!res.ok) {
+        throw new Error(
+          'error' in json && json.error ? json.error : 'Diagnosis failed',
+        );
+      }
+      const result = json as Diagnosis;
+      setDiagnosis(result);
+      const errors = result.findings.filter((f) => f.level === 'error').length;
+      if (errors > 0) {
+        toast.error(`${errors} blocking issue${errors === 1 ? '' : 's'} found`);
+      } else {
+        toast.success('All AI checks passed');
+      }
+      loadLogs();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Diagnosis failed');
+    } finally {
+      setDiagnosing(false);
     }
   };
 
@@ -654,6 +767,106 @@ export function AiAgentSettings() {
         </CardContent>
       </Card>
 
+      <Card className="bg-slate-900/40 border-slate-800">
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2 text-white">
+            <Activity className="size-4 text-primary" />
+            Troubleshoot
+          </CardTitle>
+          <CardDescription className="text-slate-400">
+            Check why the AI may not be replying. This runs a read-only health
+            check on settings, pause state, Flows and the provider using your
+            most recent conversation.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <div className="flex flex-wrap items-center gap-3">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={onDiagnose}
+              disabled={diagnosing}
+            >
+              {diagnosing ? (
+                <>
+                  <Loader2 className="size-4 animate-spin" />
+                  Diagnosing…
+                </>
+              ) : (
+                <>
+                  <Activity className="size-4" />
+                  Diagnose AI
+                </>
+              )}
+            </Button>
+            <span className="text-xs text-slate-500">
+              Uses your most recent conversation.
+            </span>
+          </div>
+
+          {diagnosis && (
+            <div className="space-y-3">
+              <div className="grid gap-2 rounded-lg border border-slate-800 bg-slate-900/60 p-3 text-xs text-slate-400 sm:grid-cols-2">
+                <div>
+                  Settings:{' '}
+                  {diagnosis.settings.enabled ? 'enabled' : 'disabled'} ·{' '}
+                  {diagnosis.settings.provider ?? '—'} /{' '}
+                  {diagnosis.settings.model ?? '—'}
+                </div>
+                <div>
+                  API key: {diagnosis.settings.has_api_key ? 'saved' : 'missing'}
+                </div>
+                <div>
+                  Conversation:{' '}
+                  {diagnosis.conversation
+                    ? diagnosis.conversation.ai_paused
+                      ? 'AI paused'
+                      : 'not paused'
+                    : 'none found'}
+                </div>
+                <div>
+                  Active Flows: {diagnosis.active_flows.length} · active runs:{' '}
+                  {diagnosis.active_flow_runs.length}
+                </div>
+                <div>
+                  Provider:{' '}
+                  {diagnosis.provider.checked
+                    ? diagnosis.provider.ok
+                      ? `OK in ${diagnosis.provider.latency_ms ?? 0}ms`
+                      : diagnosis.provider.error ?? 'failed'
+                    : 'not checked'}
+                </div>
+                <div>Recent AI logs: {diagnosis.recent_logs.length}</div>
+                <div>
+                  Last customer message:{' '}
+                  {diagnosis.last_inbound_at
+                    ? formatLogTime(diagnosis.last_inbound_at)
+                    : 'none'}
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                {diagnosis.findings.map((finding, index) => (
+                  <div
+                    key={index}
+                    className="flex items-start gap-2 rounded-lg border border-slate-800 bg-slate-900/60 px-3 py-2 text-xs"
+                  >
+                    {finding.level === 'ok' ? (
+                      <CheckCircle2 className="mt-0.5 size-3.5 shrink-0 text-emerald-400" />
+                    ) : finding.level === 'error' ? (
+                      <XCircle className="mt-0.5 size-3.5 shrink-0 text-red-400" />
+                    ) : (
+                      <MinusCircle className="mt-0.5 size-3.5 shrink-0 text-slate-400" />
+                    )}
+                    <span className="text-slate-300">{finding.message}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
       <div className="flex justify-end">
         <Button onClick={onSave} disabled={saving}>
           {saving ? (
@@ -677,7 +890,7 @@ export function AiAgentSettings() {
             Recent activity
           </CardTitle>
           <CardDescription className="text-slate-400">
-            The last 50 reply attempts. Failures never message the customer.
+            The last 50 reply attempts, including skipped messages and why.
           </CardDescription>
         </CardHeader>
         <CardContent>
@@ -688,8 +901,8 @@ export function AiAgentSettings() {
             </div>
           ) : logs.length === 0 ? (
             <p className="py-6 text-center text-sm text-slate-500">
-              No AI replies yet. Once the agent answers a message it will show
-              up here.
+              No AI attempts yet. Send a new WhatsApp message and every reply
+              or skip reason will appear here.
             </p>
           ) : (
             <div className="space-y-2">
@@ -705,7 +918,7 @@ export function AiAgentSettings() {
                     </span>
                     {log.error && (
                       <span className="max-w-xl truncate text-xs text-slate-500">
-                        {log.error}
+                        {reasonLabel(log.error)}
                       </span>
                     )}
                   </div>
