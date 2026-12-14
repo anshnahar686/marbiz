@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { auth } from '@/auth';
 import { createAdminClient } from '@/lib/supabase/admin';
 import { isMissingRelationError } from '@/lib/ai/config';
+import type { AiReplyLog } from '@/types';
 
 export const dynamic = 'force-dynamic';
 
@@ -13,11 +14,11 @@ export async function GET() {
     }
 
     const admin = createAdminClient();
+    // `select('*')` keeps this working both before and after migration 028
+    // (which adds `action` / `metadata`).
     const { data, error } = await admin
       .from('ai_reply_logs')
-      .select(
-        'id, user_id, conversation_id, contact_id, status, provider, model, tokens_in, tokens_out, latency_ms, error, created_at',
-      )
+      .select('*')
       .eq('user_id', session.user.id)
       .order('created_at', { ascending: false })
       .limit(50);
@@ -27,7 +28,7 @@ export async function GET() {
       throw error;
     }
 
-    return NextResponse.json({ logs: data ?? [] });
+    return NextResponse.json({ logs: (data ?? []) as AiReplyLog[] });
   } catch (error) {
     console.error('[ai/logs]', error);
     return NextResponse.json(

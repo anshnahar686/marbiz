@@ -206,6 +206,8 @@ export interface Deal {
   notes?: string;
   expected_close_date?: string;
   status?: DealStatus;
+  /** True when the AI assistant created this deal from a conversation. */
+  ai_created?: boolean;
   created_at: string;
   updated_at?: string;
   contact?: Contact;
@@ -461,6 +463,15 @@ export interface AiSettings {
   handoff_keywords: string[];
   handoff_message?: string | null;
   pause_on_human_reply: boolean;
+  /**
+   * AI lead capture (migration 028). When enabled, a conversation that
+   * shows buying intent creates/updates a deal in the chosen pipeline.
+   */
+  lead_creation_enabled?: boolean;
+  lead_pipeline_id?: string | null;
+  lead_stage_id?: string | null;
+  lead_default_value?: number;
+  lead_currency?: string | null;
   has_api_key?: boolean;
   created_at?: string;
   updated_at?: string;
@@ -479,6 +490,9 @@ export interface AiReplyLog {
   tokens_out?: number | null;
   latency_ms?: number | null;
   error?: string | null;
+  /** 'reply' (default) or 'lead' for AI lead-capture entries. */
+  action?: string | null;
+  metadata?: Record<string, unknown> | null;
   created_at: string;
 }
 

@@ -1,7 +1,11 @@
 import type { AiProvider, AiSettings } from '@/types';
 import { createAdminClient } from '@/lib/supabase/admin';
 import { decrypt, encrypt } from '@/lib/whatsapp/encryption';
-import { isAiProvider, getProviderPreset } from './presets';
+import {
+  getProviderPreset,
+  isAiProvider,
+  normalizeLeadCurrency,
+} from './presets';
 import type { ResolvedAiSettings } from './types';
 
 export const DEFAULT_HANDOFF_KEYWORDS = [
@@ -27,8 +31,33 @@ export const DEFAULT_AI_SETTINGS: AiSettings = {
   handoff_keywords: DEFAULT_HANDOFF_KEYWORDS,
   handoff_message: null,
   pause_on_human_reply: true,
+  lead_creation_enabled: false,
+  lead_pipeline_id: null,
+  lead_stage_id: null,
+  lead_default_value: 0,
+  lead_currency: 'INR',
   has_api_key: false,
 };
+
+export { LEAD_CURRENCIES, type LeadCurrency } from './presets';
+
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function normalizeCurrency(value: unknown): string {
+  return normalizeLeadCurrency(value);
+}
+
+function clampDecimal(
+  value: unknown,
+  fallback: number,
+  min: number,
+  max: number,
+): number {
+  const n = typeof value === 'number' ? value : Number(value);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(min, Math.round(n * 100) / 100));
+}
 
 /** Supabase/Postgres "relation does not exist" — migration not applied yet. */
 export function isMissingRelationError(error: unknown): boolean {
@@ -40,6 +69,15 @@ export function isMissingRelationError(error: unknown): boolean {
     message.includes('does not exist') ||
     message.includes('Could not find the table')
   );
+}
+
+/** Postgres "column does not exist" / PostgREST schema-cache mismatch. */
+export function isMissingColumnError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const code = String((error as { code?: unknown }).code ?? '');
+  if (code === '42703' || code === 'PGRST204') return true;
+  const message = String((error as { message?: unknown }).message ?? '');
+  return /column .* does not exist/i.test(message);
 }
 
 function toTrimmedOrNull(value: unknown, maxLength: number): string | null {
@@ -118,6 +156,11 @@ function rowToResolved(row: AiSettingsRow): ResolvedAiSettings {
       : DEFAULT_HANDOFF_KEYWORDS,
     handoffMessage: row.handoff_message ? String(row.handoff_message) : null,
     pauseOnHumanReply: row.pause_on_human_reply !== false,
+    leadCreationEnabled: !!row.lead_creation_enabled,
+    leadPipelineId: row.lead_pipeline_id ? String(row.lead_pipeline_id) : null,
+    leadStageId: row.lead_stage_id ? String(row.lead_stage_id) : null,
+    leadDefaultValue: clampDecimal(row.lead_default_value, 0, 0, 1_000_000_000_000),
+    leadCurrency: normalizeCurrency(row.lead_currency),
   };
 }
 
@@ -140,6 +183,11 @@ function rowToPublic(row: AiSettingsRow): AiSettings {
     handoff_keywords: resolved.handoffKeywords,
     handoff_message: resolved.handoffMessage,
     pause_on_human_reply: resolved.pauseOnHumanReply,
+    lead_creation_enabled: resolved.leadCreationEnabled,
+    lead_pipeline_id: resolved.leadPipelineId,
+    lead_stage_id: resolved.leadStageId,
+    lead_default_value: resolved.leadDefaultValue,
+    lead_currency: resolved.leadCurrency,
     has_api_key: !!row.api_key,
     created_at: row.created_at,
     updated_at: row.updated_at,
@@ -199,11 +247,47 @@ export interface SaveAiSettingsInput {
   handoff_keywords?: unknown;
   handoff_message?: unknown;
   pause_on_human_reply?: unknown;
+  lead_creation_enabled?: unknown;
+  lead_pipeline_id?: unknown;
+  lead_stage_id?: unknown;
+  lead_default_value?: unknown;
+  lead_currency?: unknown;
   /**
    * Omit to preserve the stored key. `null` or '' clears it. Any other
    * string is encrypted and saved.
    */
   api_key?: unknown;
+}
+
+/**
+ * Verify the chosen pipeline/stage belong to the owner and that the
+ * stage actually lives in that pipeline. Throws a user-facing error.
+ */
+async function validateLeadTarget(
+  userId: string,
+  pipelineId: string,
+  stageId: string,
+): Promise<void> {
+  const admin = createAdminClient();
+  const { data: pipeline, error: pipelineError } = await admin
+    .from('pipelines')
+    .select('id')
+    .eq('id', pipelineId)
+    .eq('user_id', userId)
+    .maybeSingle();
+  if (pipelineError) throw pipelineError;
+  if (!pipeline) throw new Error('Selected pipeline was not found.');
+
+  const { data: stage, error: stageError } = await admin
+    .from('pipeline_stages')
+    .select('id')
+    .eq('id', stageId)
+    .eq('pipeline_id', pipelineId)
+    .maybeSingle();
+  if (stageError) throw stageError;
+  if (!stage) {
+    throw new Error('Selected stage does not belong to the chosen pipeline.');
+  }
 }
 
 export async function saveAiSettings(
@@ -276,6 +360,35 @@ export async function saveAiSettings(
     update.pause_on_human_reply = !!input.pause_on_human_reply;
   }
 
+  if ('lead_creation_enabled' in input) {
+    update.lead_creation_enabled = !!input.lead_creation_enabled;
+  }
+  if ('lead_pipeline_id' in input) {
+    const pipelineId = toTrimmedOrNull(input.lead_pipeline_id, 64);
+    if (pipelineId && !UUID_RE.test(pipelineId)) {
+      throw new Error('Invalid lead pipeline id');
+    }
+    update.lead_pipeline_id = pipelineId;
+  }
+  if ('lead_stage_id' in input) {
+    const stageId = toTrimmedOrNull(input.lead_stage_id, 64);
+    if (stageId && !UUID_RE.test(stageId)) {
+      throw new Error('Invalid lead stage id');
+    }
+    update.lead_stage_id = stageId;
+  }
+  if ('lead_default_value' in input) {
+    update.lead_default_value = clampDecimal(
+      input.lead_default_value,
+      0,
+      0,
+      1_000_000_000_000,
+    );
+  }
+  if ('lead_currency' in input) {
+    update.lead_currency = normalizeCurrency(input.lead_currency);
+  }
+
   if ('api_key' in input) {
     const raw = input.api_key;
     if (raw === null || raw === '') {
@@ -290,7 +403,7 @@ export async function saveAiSettings(
 
   const { data: existing, error: findError } = await admin
     .from('ai_settings')
-    .select('id')
+    .select('id, lead_creation_enabled, lead_pipeline_id, lead_stage_id')
     .eq('user_id', userId)
     .maybeSingle();
 
@@ -300,7 +413,32 @@ export async function saveAiSettings(
         'AI settings table is missing. Apply migration 027_ai_agent.sql in Supabase, then try again.',
       );
     }
+    if (isMissingColumnError(findError)) {
+      throw new Error(
+        'AI lead capture columns are missing. Apply migration 028_ai_lead_capture.sql in Supabase, then try again.',
+      );
+    }
     throw findError;
+  }
+
+  // Enabling lead capture needs a valid pipeline + stage. Only enforce
+  // when this request turns it on — clearing other fields (e.g. the API
+  // key) must not be blocked by a partially filled form.
+  if (update.lead_creation_enabled === true) {
+    const pipelineId =
+      (update.lead_pipeline_id as string | null | undefined) ??
+      existing?.lead_pipeline_id ??
+      null;
+    const stageId =
+      (update.lead_stage_id as string | null | undefined) ??
+      existing?.lead_stage_id ??
+      null;
+    if (!pipelineId || !stageId) {
+      throw new Error(
+        'Select a pipeline and stage before enabling lead capture.',
+      );
+    }
+    await validateLeadTarget(userId, pipelineId, stageId);
   }
 
   if (existing) {

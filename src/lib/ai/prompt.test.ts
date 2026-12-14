@@ -22,6 +22,11 @@ const SETTINGS: ResolvedAiSettings = {
   handoffKeywords: ['human'],
   handoffMessage: null,
   pauseOnHumanReply: true,
+  leadCreationEnabled: false,
+  leadPipelineId: null,
+  leadStageId: null,
+  leadDefaultValue: 0,
+  leadCurrency: 'INR',
 };
 
 describe('buildSystemPrompt', () => {

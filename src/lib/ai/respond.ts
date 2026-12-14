@@ -8,6 +8,7 @@ import {
 } from './prompt';
 import { callAiProvider } from './providers';
 import { checkCaps, isHandoffRequest } from './guardrails';
+import { captureLeadOnHandoff, maybeCaptureLead } from './leads';
 import { logAiReply } from './logging';
 import type { AiPromptHistoryRow } from './types';
 
@@ -214,6 +215,19 @@ export async function maybeReplyWithAI(
       error: 'handoff_keyword',
     });
 
+    // Asking for a human is a strong buying signal — capture the lead
+    // without spending an extra classifier call.
+    if (settings.leadCreationEnabled) {
+      await captureLeadOnHandoff({
+        userId: input.userId,
+        contactId: input.contactId,
+        conversationId: input.conversationId,
+        settings,
+        contactName: input.contactName ?? null,
+        inboundText,
+      });
+    }
+
     return { handled: sent, reason: 'handoff' };
   }
 
@@ -268,18 +282,23 @@ export async function maybeReplyWithAI(
   try {
     const hourAgo = new Date(Date.now() - 60 * 60 * 1000).toISOString();
     const dayAgo = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+    // Only count actual replies. Lead-capture logs (action='lead') carry a
+    // `success` status too, but no inbound message id — excluding rows
+    // without one keeps them from consuming the reply allowance.
     const [convCount, userCount] = await Promise.all([
       admin
         .from('ai_reply_logs')
         .select('*', { count: 'exact', head: true })
         .eq('conversation_id', input.conversationId)
         .eq('status', 'success')
+        .not('inbound_message_id', 'is', null)
         .gte('created_at', hourAgo),
       admin
         .from('ai_reply_logs')
         .select('*', { count: 'exact', head: true })
         .eq('user_id', input.userId)
         .eq('status', 'success')
+        .not('inbound_message_id', 'is', null)
         .gte('created_at', dayAgo),
     ]);
 
@@ -448,6 +467,21 @@ export async function maybeReplyWithAI(
     tokensOut: completion.tokensOut,
     latencyMs: Date.now() - startedAt,
   });
+
+  // The reply is sent. Classify the conversation and create/update a lead
+  // when the customer shows genuine intent. Never affects the reply.
+  if (settings.leadCreationEnabled) {
+    await maybeCaptureLead({
+      userId: input.userId,
+      contactId: input.contactId,
+      conversationId: input.conversationId,
+      settings,
+      history,
+      contactName: input.contactName ?? null,
+      inboundText,
+      assistantReply: reply,
+    });
+  }
 
   return { handled: true, reason: 'sent' };
 }

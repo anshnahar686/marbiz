@@ -35,6 +35,12 @@ export interface ResolvedAiSettings {
   handoffKeywords: string[];
   handoffMessage: string | null;
   pauseOnHumanReply: boolean;
+  /** Lead capture target (migration 028). */
+  leadCreationEnabled: boolean;
+  leadPipelineId: string | null;
+  leadStageId: string | null;
+  leadDefaultValue: number;
+  leadCurrency: string;
 }
 
 export interface AiProviderRequest {

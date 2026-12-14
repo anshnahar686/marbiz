@@ -1,7 +1,7 @@
 "use client";
 
 import type { Deal, PipelineStage } from "@/types";
-import { Calendar, Check, X } from "lucide-react";
+import { Calendar, Check, Sparkles, X } from "lucide-react";
 
 interface DealCardProps {
   deal: Deal;
@@ -84,6 +84,15 @@ export function DealCard({ deal, stage, onEdit, isOverlay }: DealCardProps) {
           {initials(deal.contact?.name, deal.contact?.phone)}
         </span>
         <span className="truncate text-xs text-slate-400">{contactLabel}</span>
+        {deal.ai_created && (
+          <span
+            title="Created by the AI assistant"
+            className="inline-flex shrink-0 items-center gap-1 rounded-full bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium text-primary"
+          >
+            <Sparkles className="h-2.5 w-2.5" />
+            AI
+          </span>
+        )}
       </div>
 
       <div className="mt-2 flex items-center justify-between">

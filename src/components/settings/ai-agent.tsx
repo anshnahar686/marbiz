@@ -14,6 +14,7 @@ import {
   MinusCircle,
   Trash2,
   ExternalLink,
+  Target,
 } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
@@ -40,6 +41,7 @@ import {
   AI_PROVIDERS,
   AI_PROVIDER_PRESETS,
   AI_TONES,
+  LEAD_CURRENCIES,
   getProviderPreset,
 } from '@/lib/ai/presets';
 import type { AiProvider, AiReplyLog, AiSettings } from '@/types';
@@ -178,6 +180,19 @@ export function AiAgentSettings() {
   const [handoffMessage, setHandoffMessage] = useState('');
   const [pauseOnHuman, setPauseOnHuman] = useState(true);
 
+  const [leadCreationEnabled, setLeadCreationEnabled] = useState(false);
+  const [leadPipelineId, setLeadPipelineId] = useState<string | null>(null);
+  const [leadStageId, setLeadStageId] = useState<string | null>(null);
+  const [leadDefaultValue, setLeadDefaultValue] = useState(0);
+  const [leadCurrency, setLeadCurrency] = useState<string>('INR');
+  const [pipelines, setPipelines] = useState<Array<{ id: string; name: string }>>(
+    [],
+  );
+  const [stages, setStages] = useState<
+    Array<{ id: string; pipeline_id: string; name: string; position: number }>
+  >([]);
+  const [pipelinesLoading, setPipelinesLoading] = useState(true);
+
   const [testMessage, setTestMessage] = useState('');
   const [testReply, setTestReply] = useState<string | null>(null);
 
@@ -187,6 +202,14 @@ export function AiAgentSettings() {
   const [logs, setLogs] = useState<AiReplyLog[]>([]);
 
   const preset = useMemo(() => getProviderPreset(provider), [provider]);
+
+  const pipelineStages = useMemo(
+    () =>
+      stages
+        .filter((s) => s.pipeline_id === leadPipelineId)
+        .sort((a, b) => a.position - b.position),
+    [stages, leadPipelineId],
+  );
 
   const applySettings = useCallback((s: AiSettings) => {
     setIsEnabled(!!s.is_enabled);
@@ -206,6 +229,11 @@ export function AiAgentSettings() {
     setKeywords((s.handoff_keywords ?? []).join(', '));
     setHandoffMessage(s.handoff_message ?? '');
     setPauseOnHuman(s.pause_on_human_reply !== false);
+    setLeadCreationEnabled(!!s.lead_creation_enabled);
+    setLeadPipelineId(s.lead_pipeline_id ?? null);
+    setLeadStageId(s.lead_stage_id ?? null);
+    setLeadDefaultValue(s.lead_default_value ?? 0);
+    setLeadCurrency(s.lead_currency ?? 'INR');
   }, []);
 
   const loadLogs = useCallback(async () => {
@@ -217,6 +245,59 @@ export function AiAgentSettings() {
       // Activity is informational; ignore network failures.
     } finally {
       setLogsLoading(false);
+    }
+  }, []);
+
+  const loadPipelines = useCallback(async () => {
+    try {
+      const [pipelineRes, stageRes] = await Promise.all([
+        fetch('/api/data', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'select',
+            table: 'pipelines',
+            select: 'id, name',
+            order: { column: 'created_at', ascending: true },
+          }),
+        }),
+        fetch('/api/data', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'select',
+            table: 'pipeline_stages',
+            select: 'id, pipeline_id, name, position',
+            order: { column: 'position', ascending: true },
+          }),
+        }),
+      ]);
+
+      if (pipelineRes.ok) {
+        const json = await pipelineRes.json().catch(() => ({}));
+        setPipelines(
+          Array.isArray(json?.data)
+            ? (json.data as Array<{ id: string; name: string }>)
+            : [],
+        );
+      }
+      if (stageRes.ok) {
+        const json = await stageRes.json().catch(() => ({}));
+        setStages(
+          Array.isArray(json?.data)
+            ? (json.data as Array<{
+                id: string;
+                pipeline_id: string;
+                name: string;
+                position: number;
+              }>)
+            : [],
+        );
+      }
+    } catch {
+      // The pipeline picker is optional; never block the rest of the form.
+    } finally {
+      setPipelinesLoading(false);
     }
   }, []);
 
@@ -240,7 +321,8 @@ export function AiAgentSettings() {
     // eslint-disable-next-line react-hooks/set-state-in-effect
     loadSettings();
     loadLogs();
-  }, [loadSettings, loadLogs]);
+    loadPipelines();
+  }, [loadSettings, loadLogs, loadPipelines]);
 
   const onProviderChange = (value: string) => {
     const next = (AI_PROVIDERS as string[]).includes(value)
@@ -257,6 +339,10 @@ export function AiAgentSettings() {
     }
     if (preset.requiresBaseUrl && !baseUrl.trim()) {
       toast.error('This provider needs a base URL');
+      return;
+    }
+    if (leadCreationEnabled && (!leadPipelineId || !leadStageId)) {
+      toast.error('Choose a pipeline and stage for AI lead capture');
       return;
     }
 
@@ -279,6 +365,11 @@ export function AiAgentSettings() {
           .filter(Boolean),
         handoff_message: handoffMessage.trim() || null,
         pause_on_human_reply: pauseOnHuman,
+        lead_creation_enabled: leadCreationEnabled,
+        lead_pipeline_id: leadPipelineId,
+        lead_stage_id: leadStageId,
+        lead_default_value: leadDefaultValue,
+        lead_currency: leadCurrency,
       };
       if (apiKey.trim()) body.api_key = apiKey.trim();
 
@@ -770,6 +861,162 @@ export function AiAgentSettings() {
       <Card className="bg-slate-900/40 border-slate-800">
         <CardHeader>
           <CardTitle className="flex items-center gap-2 text-white">
+            <Target className="size-4 text-primary" />
+            Lead capture
+          </CardTitle>
+          <CardDescription className="text-slate-400">
+            When a customer shows genuine buying intent, the AI adds a deal to
+            your pipeline after replying — or updates the existing open deal for
+            that contact. Customers who ask for a human are captured too.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-5">
+          <div className="flex items-start justify-between gap-4 rounded-lg border border-slate-800 bg-slate-900/60 p-4">
+            <div>
+              <p className="text-sm font-medium text-slate-200">
+                Create leads automatically
+              </p>
+              <p className="mt-0.5 text-xs text-slate-500">
+                Keeps one open AI lead per contact. Later qualifying messages
+                append a fresh summary instead of creating duplicates.
+              </p>
+            </div>
+            <Switch
+              checked={leadCreationEnabled}
+              onCheckedChange={(v) => setLeadCreationEnabled(!!v)}
+              aria-label="Create leads automatically"
+            />
+          </div>
+
+          {leadCreationEnabled && (
+            <>
+              {pipelinesLoading ? (
+                <div className="flex items-center gap-2 text-xs text-slate-400">
+                  <Loader2 className="size-3.5 animate-spin" />
+                  Loading pipelines…
+                </div>
+              ) : pipelines.length === 0 ? (
+                <p className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-300">
+                  No pipelines found. Create one on the Pipelines page first,
+                  then reload this tab.
+                </p>
+              ) : (
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <div className="space-y-2">
+                    <Label className="text-slate-200">Pipeline</Label>
+                    <Select
+                      value={leadPipelineId ?? '__none__'}
+                      onValueChange={(v) => {
+                        if (!v || v === '__none__') {
+                          setLeadPipelineId(null);
+                          setLeadStageId(null);
+                          return;
+                        }
+                        setLeadPipelineId(v);
+                        setLeadStageId((prev) => {
+                          const stillValid = stages.some(
+                            (s) => s.id === prev && s.pipeline_id === v,
+                          );
+                          if (stillValid) return prev;
+                          const first = stages
+                            .filter((s) => s.pipeline_id === v)
+                            .sort((a, b) => a.position - b.position)[0];
+                          return first?.id ?? null;
+                        });
+                      }}
+                    >
+                      <SelectTrigger className="w-full bg-slate-800">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent className="border-slate-700 bg-slate-800">
+                        <SelectItem value="__none__">
+                          Select a pipeline
+                        </SelectItem>
+                        {pipelines.map((p) => (
+                          <SelectItem key={p.id} value={p.id}>
+                            {p.name}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+
+                  <div className="space-y-2">
+                    <Label className="text-slate-200">Stage</Label>
+                    <Select
+                      value={leadStageId ?? '__none__'}
+                      onValueChange={(v) =>
+                        setLeadStageId(!v || v === '__none__' ? null : v)
+                      }
+                      disabled={!leadPipelineId}
+                    >
+                      <SelectTrigger className="w-full bg-slate-800">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent className="border-slate-700 bg-slate-800">
+                        <SelectItem value="__none__">
+                          Select a stage
+                        </SelectItem>
+                        {pipelineStages.map((s) => (
+                          <SelectItem key={s.id} value={s.id}>
+                            {s.name}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                </div>
+              )}
+
+              <div className="grid gap-4 sm:grid-cols-2 sm:max-w-md">
+                <div className="space-y-2">
+                  <Label htmlFor="ai-lead-value" className="text-slate-200">
+                    Default deal value
+                  </Label>
+                  <Input
+                    id="ai-lead-value"
+                    type="number"
+                    min={0}
+                    step={100}
+                    value={leadDefaultValue}
+                    onChange={(e) =>
+                      setLeadDefaultValue(
+                        Math.max(0, Number(e.target.value) || 0),
+                      )
+                    }
+                    disabled={saving}
+                  />
+                  <p className="text-xs text-slate-500">
+                    Used when the customer has not mentioned a budget.
+                  </p>
+                </div>
+                <div className="space-y-2">
+                  <Label className="text-slate-200">Currency</Label>
+                  <Select
+                    value={leadCurrency}
+                    onValueChange={(v) => setLeadCurrency(v ?? 'INR')}
+                  >
+                    <SelectTrigger className="w-full bg-slate-800">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent className="border-slate-700 bg-slate-800">
+                      {LEAD_CURRENCIES.map((c) => (
+                        <SelectItem key={c} value={c}>
+                          {c}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+              </div>
+            </>
+          )}
+        </CardContent>
+      </Card>
+
+      <Card className="bg-slate-900/40 border-slate-800">
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2 text-white">
             <Activity className="size-4 text-primary" />
             Troubleshoot
           </CardTitle>
@@ -912,14 +1159,31 @@ export function AiAgentSettings() {
                   className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-900/60 px-3 py-2"
                 >
                   <div className="flex items-center gap-2">
-                    {statusBadge(log.status)}
-                    <span className="text-xs text-slate-300">
-                      {log.model ?? '—'}
-                    </span>
-                    {log.error && (
-                      <span className="max-w-xl truncate text-xs text-slate-500">
-                        {reasonLabel(log.error)}
+                    {log.action === 'lead' ? (
+                      <Badge className="gap-1 border-primary/30 bg-primary/10 text-primary">
+                        <Target className="size-3" />
+                        Lead
+                      </Badge>
+                    ) : (
+                      statusBadge(log.status)
+                    )}
+                    {log.action === 'lead' ? (
+                      <span className="text-xs text-slate-300">
+                        {log.metadata?.result === 'created'
+                          ? 'Lead created'
+                          : 'Lead updated'}
                       </span>
+                    ) : (
+                      <>
+                        <span className="text-xs text-slate-300">
+                          {log.model ?? '—'}
+                        </span>
+                        {log.error && (
+                          <span className="max-w-xl truncate text-xs text-slate-500">
+                            {reasonLabel(log.error)}
+                          </span>
+                        )}
+                      </>
                     )}
                   </div>
                   <div className="flex items-center gap-3 text-xs text-slate-500">

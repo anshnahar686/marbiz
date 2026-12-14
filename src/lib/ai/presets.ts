@@ -102,6 +102,17 @@ export function getProviderPreset(provider: unknown): AiProviderPreset {
     : AI_PROVIDER_PRESETS.openai;
 }
 
+/** Currencies offered by the AI lead-capture settings. */
+export const LEAD_CURRENCIES = ['INR', 'USD', 'EUR', 'GBP'] as const;
+export type LeadCurrency = (typeof LEAD_CURRENCIES)[number];
+
+export function normalizeLeadCurrency(value: unknown): LeadCurrency {
+  const raw = typeof value === 'string' ? value.trim().toUpperCase() : '';
+  return (LEAD_CURRENCIES as readonly string[]).includes(raw)
+    ? (raw as LeadCurrency)
+    : 'INR';
+}
+
 export const AI_TONES = [
   {
     value: 'friendly',
