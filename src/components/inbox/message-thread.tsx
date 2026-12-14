@@ -80,6 +80,11 @@ interface MessageThreadProps {
    */
   onAiPausedChange?: (conversationId: string, paused: boolean) => void;
   /**
+   * Global AI Agent enabled flag from Settings → AI Agent. When false,
+   * the inbox header shows AI off (global) instead of a misleading "AI on".
+   */
+  globalAiEnabled?: boolean | null;
+  /**
    * On mobile, the thread is shown full-screen with the conversation list
    * hidden. This callback lets the page deselect the active conversation
    * and reveal the list again. Rendered as a back-arrow in the header on
@@ -156,6 +161,7 @@ export function MessageThread({
   onStatusChange,
   onAssignedChange,
   onAiPausedChange,
+  globalAiEnabled,
   onBack,
   resyncToken = 0,
   onRefresh,
@@ -948,39 +954,56 @@ export function MessageThread({
             </button>
           )}
 
-          {/* AI toggle — per-conversation pause/resume. */}
-          <button
-            type="button"
-            onClick={handleToggleAi}
-            aria-label={
-              conversation.ai_paused
-                ? "Resume AI for this conversation"
-                : "Pause AI for this conversation"
-            }
-            title={
-              conversation.ai_paused
-                ? "AI is paused — click to resume"
-                : "AI is on — click to pause"
-            }
-            className={cn(
-              "inline-flex h-7 items-center justify-center gap-1 rounded-md px-2 text-xs transition-colors hover:bg-slate-800",
-              conversation.ai_paused
-                ? "text-slate-400"
-                : "text-primary",
-            )}
-          >
-            {conversation.ai_paused ? (
-              <>
-                <BotOff className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">AI off</span>
-              </>
-            ) : (
-              <>
-                <Bot className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">AI on</span>
-              </>
-            )}
-          </button>
+          {/* AI toggle — reflects global AI off state or per-conversation pause/resume. */}
+          {globalAiEnabled === false ? (
+            <button
+              type="button"
+              onClick={() =>
+                toast.info(
+                  "AI auto-reply is turned off globally in Settings → AI Agent",
+                )
+              }
+              aria-label="AI auto-reply is disabled globally"
+              title="AI auto-reply is turned off globally in Settings → AI Agent"
+              className="inline-flex h-7 items-center justify-center gap-1 rounded-md px-2 text-xs text-slate-500 transition-colors hover:bg-slate-800"
+            >
+              <BotOff className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">AI off</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={handleToggleAi}
+              aria-label={
+                conversation.ai_paused
+                  ? "Resume AI for this conversation"
+                  : "Pause AI for this conversation"
+              }
+              title={
+                conversation.ai_paused
+                  ? "AI is paused for this chat — click to resume"
+                  : "AI is on for this chat — click to pause"
+              }
+              className={cn(
+                "inline-flex h-7 items-center justify-center gap-1 rounded-md px-2 text-xs transition-colors hover:bg-slate-800",
+                conversation.ai_paused
+                  ? "text-slate-400"
+                  : "text-primary",
+              )}
+            >
+              {conversation.ai_paused ? (
+                <>
+                  <BotOff className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">AI off</span>
+                </>
+              ) : (
+                <>
+                  <Bot className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">AI on</span>
+                </>
+              )}
+            </button>
+          )}
 
           {/* Status dropdown */}
           <DropdownMenu>

@@ -161,6 +161,7 @@ function statusBadge(status: AiReplyLog['status']) {
 export function AiAgentSettings() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [togglingEnabled, setTogglingEnabled] = useState(false);
   const [testing, setTesting] = useState(false);
   const [logsLoading, setLogsLoading] = useState(true);
 
@@ -330,6 +331,32 @@ export function AiAgentSettings() {
       : 'openai';
     setProvider(next);
     setModel(getProviderPreset(next).defaultModel);
+  };
+
+  const onToggleEnabled = async (next: boolean) => {
+    const previous = isEnabled;
+    setIsEnabled(next);
+    setTogglingEnabled(true);
+    try {
+      const res = await fetch('/api/ai/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ is_enabled: next }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json?.error || 'Failed to update AI status');
+      setIsEnabled(!!(json.settings as AiSettings | undefined)?.is_enabled);
+      toast.success(
+        next ? 'AI auto-reply turned on' : 'AI auto-reply turned off',
+      );
+    } catch (err) {
+      setIsEnabled(previous);
+      toast.error(
+        err instanceof Error ? err.message : 'Failed to update AI status',
+      );
+    } finally {
+      setTogglingEnabled(false);
+    }
   };
 
   const onSave = async () => {
@@ -507,7 +534,8 @@ export function AiAgentSettings() {
               </span>
               <Switch
                 checked={isEnabled}
-                onCheckedChange={(v) => setIsEnabled(!!v)}
+                onCheckedChange={(v) => void onToggleEnabled(!!v)}
+                disabled={saving || togglingEnabled}
                 aria-label="Enable AI auto-reply"
               />
             </div>

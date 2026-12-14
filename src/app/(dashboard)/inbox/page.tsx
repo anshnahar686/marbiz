@@ -36,6 +36,7 @@ export default function InboxPage() {
   const [whatsappConnected, setWhatsappConnected] = useState<boolean | null>(
     null
   );
+  const [globalAiEnabled, setGlobalAiEnabled] = useState<boolean | null>(null);
   /**
    * Bumped whenever we want children (ConversationList, MessageThread)
    * to refetch from the DB — used as a safety net against missed
@@ -176,6 +177,29 @@ export default function InboxPage() {
 
     checkConnection();
   }, [user]);
+
+  useEffect(() => {
+    if (!user) return;
+    let cancelled = false;
+
+    const loadGlobalAiState = async () => {
+      try {
+        const res = await fetch("/api/ai/config");
+        if (!res.ok) return;
+        const json = await res.json().catch(() => ({}));
+        if (!cancelled && json?.settings) {
+          setGlobalAiEnabled(!!json.settings.is_enabled);
+        }
+      } catch {
+        // Non-fatal: thread header falls back to per-conversation state.
+      }
+    };
+
+    void loadGlobalAiState();
+    return () => {
+      cancelled = true;
+    };
+  }, [user, resyncToken]);
 
   // Handle realtime message events
   const handleMessageEvent = useCallback(
@@ -589,6 +613,7 @@ export default function InboxPage() {
             onStatusChange={handleStatusChange}
             onAssignedChange={handleAssignedChange}
             onAiPausedChange={handleAiPausedChange}
+            globalAiEnabled={globalAiEnabled}
             onBack={handleCloseConversation}
             resyncToken={resyncToken}
             onRefresh={handleManualRefresh}
