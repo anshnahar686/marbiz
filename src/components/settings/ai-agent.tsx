@@ -926,7 +926,12 @@ export function AiAgentSettings() {
                       }}
                     >
                       <SelectTrigger className="w-full bg-slate-800">
-                        <SelectValue />
+                        <SelectValue>
+                          {(value) =>
+                            pipelines.find((p) => p.id === value)?.name ??
+                            'Select a pipeline'
+                          }
+                        </SelectValue>
                       </SelectTrigger>
                       <SelectContent className="border-slate-700 bg-slate-800">
                         <SelectItem value="__none__">
@@ -951,7 +956,12 @@ export function AiAgentSettings() {
                       disabled={!leadPipelineId}
                     >
                       <SelectTrigger className="w-full bg-slate-800">
-                        <SelectValue />
+                        <SelectValue>
+                          {(value) =>
+                            pipelineStages.find((s) => s.id === value)?.name ??
+                            'Select a stage'
+                          }
+                        </SelectValue>
                       </SelectTrigger>
                       <SelectContent className="border-slate-700 bg-slate-800">
                         <SelectItem value="__none__">
